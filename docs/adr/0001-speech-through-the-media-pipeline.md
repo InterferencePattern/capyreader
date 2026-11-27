@@ -27,9 +27,11 @@ handles.
 
 ## Consequences
 
-The player only ever knows the duration of the current passage, so **spoken articles have no seek
-bar** — play/pause and ±30s only, and ±30s cannot cross a passage boundary. This is why
-`FloatingAudioPlayer` branches on the URI scheme rather than on missing duration metadata.
+The player only ever knows the duration of the current passage, so **spoken articles have no
+whole-article seek bar** — the mini player's progress and seek-back act on the current passage,
+and seek-back cannot cross a passage boundary. (The floating player this was first written
+against branched on the URI scheme to hide its seek bar; upstream's Media3 mini player replaced
+it — see ADR-0002.)
 
 Passages are fetched a fixed ten seconds before the one before them ends, for every speech
 provider. This supersedes the original plan of making preloading a per-provider property, which
@@ -42,6 +44,6 @@ The cache key is a hash of text, provider, voice, and model rather than the arti
 changing any input misses the cache instead of serving audio that no longer matches the article.
 
 A spoken article is represented by the existing `AudioEnclosure` type with a synthetic URL. This
-is a deliberate shortcut to avoid a sealed-type refactor across the controller, the floating
-player, and the article screen. The type name is therefore inaccurate — see `CONTEXT.md`, which
+is a deliberate shortcut to avoid a sealed-type refactor across the controller, the mini
+player, and the reader. The type name is therefore inaccurate — see `CONTEXT.md`, which
 records the disagreement so it is not "fixed" by mistake.

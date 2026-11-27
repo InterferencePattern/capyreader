@@ -17,9 +17,11 @@ import androidx.compose.material.icons.outlined.FiberManualRecord
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalFloatingToolbar
 import androidx.compose.material3.Icon
@@ -53,7 +55,7 @@ import java.text.NumberFormat
 
 private val slideSpec = spring<IntOffset>(stiffness = 700f)
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ArticleBottomBar(
     show: Boolean,
@@ -64,6 +66,7 @@ fun ArticleBottomBar(
     onToggleStar: () -> Unit,
     onSelectNext: () -> Unit,
     onListen: () -> Unit,
+    isListening: Boolean = false,
 ) {
     val context = LocalContext.current
 
@@ -144,7 +147,13 @@ fun ArticleBottomBar(
                         }
                     }
                 }
-                val listenLabel = listenLabel(article.content)
+                // While this article is the one being spoken the button pauses it, as a podcast
+                // card in the reader does; the mini player lives with the list.
+                val listenLabel = if (isListening) {
+                    stringResource(R.string.audio_player_pause)
+                } else {
+                    listenLabel(article.content)
+                }
 
                 ToolbarTooltip(
                     positioning = TooltipAnchorPosition.Above,
@@ -152,7 +161,7 @@ fun ArticleBottomBar(
                 ) {
                     IconButton(onClick = { onListen() }) {
                         Icon(
-                            Icons.Rounded.Headphones,
+                            if (isListening) Icons.Rounded.Pause else Icons.Rounded.Headphones,
                             contentDescription = listenLabel,
                             modifier = Modifier.size(24.dp)
                         )

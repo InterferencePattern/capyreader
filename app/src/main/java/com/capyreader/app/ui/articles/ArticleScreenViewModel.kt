@@ -9,6 +9,8 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.paging.PagingData
+import androidx.paging.cachedIn
+import kotlinx.coroutines.flow.flowOf
 import com.capyreader.app.R
 import com.capyreader.app.common.isOnWifi
 import com.capyreader.app.common.toast
@@ -22,6 +24,8 @@ import com.capyreader.app.ui.widget.WidgetUpdater
 import com.jocmp.capy.Account
 import com.jocmp.capy.Article
 import com.jocmp.capy.ArticleFilter
+import com.jocmp.capy.accounts.Source
+import com.jocmp.capy.articles.SortOrder
 import com.jocmp.capy.ArticleStatus
 import com.jocmp.capy.ArticleStatus.UNREAD
 import com.jocmp.capy.Feed
@@ -38,17 +42,25 @@ import com.jocmp.capy.common.withUIContext
 import com.jocmp.capy.countToday
 import com.jocmp.capy.logging.CapyLog
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.shareIn
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import java.time.OffsetDateTime
 import kotlin.time.Duration
@@ -60,12 +72,12 @@ class ArticleScreenViewModel(
     private val appPreferences: AppPreferences,
     private val application: Application,
     private val notificationHelper: NotificationHelper,
+    private val articleCutoff: ArticleSessionCutoff,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val syncFlushInterval: Duration? = SYNC_FLUSH_INTERVAL,
 ) : AndroidViewModel(application) {
     private var refreshJob: Job? = null
-
-    private var fullContentJob: Job? = null
 
     var refreshSkipReason by mutableStateOf<RefreshSkipReason?>(null)
         private set
@@ -74,7 +86,13 @@ class ArticleScreenViewModel(
         refreshSkipReason = null
     }
 
-    val filter = appPreferences.filter.stateIn(viewModelScope)
+    private val listSession = MutableStateFlow(
+        ListSession(filter = appPreferences.filter.get(), since = OffsetDateTime.now())
+    )
+
+    private val _filter = MutableStateFlow(listSession.value.filter)
+
+    val filter: StateFlow<ArticleFilter> = _filter
 
     val listSwipeBottom =
         appPreferences.articleListOptions.swipeBottom.stateIn(viewModelScope)
@@ -82,8 +100,6 @@ class ArticleScreenViewModel(
     private val _searchQuery = MutableStateFlow("")
 
     private val _searchState = MutableStateFlow(SearchState.INACTIVE)
-
-    private var _article by mutableStateOf<Article?>(null)
 
     private val _refreshAllState = MutableStateFlow(AngleRefreshState.STOPPED)
 
@@ -107,81 +123,122 @@ class ArticleScreenViewModel(
     val markReadOnScrollEnabled: Boolean
         get() = appPreferences.articleListOptions.markReadOnScroll.get()
 
-    val articlesSince = MutableStateFlow<OffsetDateTime>(OffsetDateTime.now())
-
     private var _showUnauthorizedMessage by mutableStateOf(UnauthorizedMessageState.HIDE)
-
-    val sortOrder = appPreferences.articleListOptions.sortOrder.stateIn(viewModelScope)
 
     val afterReadAll =
         appPreferences.articleListOptions.afterReadAllBehavior.stateIn(viewModelScope)
 
     private val _counts = filter.flatMapLatest { latestFilter ->
         account.countAll(latestFilter.status)
-    }
+    }.shareInViewModel()
 
     private val _savedSearchCounts = filter.flatMapLatest { latestFilter ->
         account.countAllBySavedSearch(latestFilter.status)
+    }.shareInViewModel()
+
+    private val taggedFeeds = account.taggedFeeds.shareInViewModel()
+
+    private val accountFeeds = account.feeds.shareInViewModel()
+
+    private val accountFolders = account.folders.shareInViewModel()
+
+    private val accountSavedSearches = account.savedSearches.shareInViewModel()
+
+    // The list pager is filter-only: it must stay in lockstep with the reader's neighbor query
+    // (which keys off the persisted filter), so search no longer participates here.
+    private var articleListScope: CoroutineScope? = null
+
+    private var articleListKey = listPagerKey(listSession.value, sortOrder(listSession.value.filter))
+
+    private val _articleList = MutableStateFlow(buildArticleList(articleListKey))
+
+    val articleList: StateFlow<ArticleListPage> = _articleList
+
+    // Search has its own pager so it can filter freely without disturbing the list above.
+    val searchResults: Flow<PagingData<Article>> =
+        combine(_searchQuery, listSession.flatMapLatest(::listPagerKeys)) { query, key ->
+            key.copy(query = query)
+        }.flatMapLatest { key ->
+            if (key.query.isNullOrBlank()) flowOf(PagingData.empty()) else pagerFlow(key)
+        }.cachedIn(viewModelScope)
+
+    private fun listPagerKey(session: ListSession, sort: SortOrder) =
+        ArticlePagerKey(filter = session.filter, query = null, since = session.since, sort = sort)
+
+    private fun listPagerKeys(session: ListSession): Flow<ArticlePagerKey> =
+        appPreferences.articleListOptions.getSortOrder(session.filter).changes().map { sort ->
+            listPagerKey(session, sort)
+        }
+
+    private fun sortOrder(filter: ArticleFilter) =
+        appPreferences.articleListOptions.getSortOrder(filter).get()
+
+    private fun buildArticleList(key: ArticlePagerKey): ArticleListPage {
+        articleListScope?.cancel()
+
+        val parent = viewModelScope.coroutineContext
+        val scope = CoroutineScope(parent + SupervisorJob(parent.job))
+        articleListScope = scope
+        articleListKey = key
+
+        return ArticleListPage(
+            filter = key.filter,
+            sortOrder = key.sort,
+            articles = pagerFlow(key).cachedIn(scope),
+        )
     }
 
-    val articles: Flow<PagingData<Article>> =
-        combine(
-            filter,
-            _searchQuery,
-            articlesSince,
-            sortOrder
-        ) { filter, query, since, sort ->
-            account.buildArticlePager(
-                filter = filter,
-                query = query,
-                sortOrder = sort,
-                since = since
-            ).flow
-        }.flatMapLatest { it }
+    private fun pagerFlow(key: ArticlePagerKey): Flow<PagingData<Article>> =
+        account.buildArticlePager(
+            filter = key.filter,
+            query = key.query,
+            sortOrder = key.sort,
+            since = key.since,
+        ).flow.flowOn(ioDispatcher)
 
     val folders: Flow<List<Folder>> = combine(
-        account.folders,
+        accountFolders,
         _counts,
         filter,
     ) { folders, latestCounts, filter ->
         folders.map { copyFolderCounts(it, latestCounts, filter) }
             .withPositiveCount(filter.status)
-    }
+    }.shareInViewModel()
 
     val savedSearches: Flow<List<SavedSearch>> = combine(
-        account.savedSearches,
+        accountSavedSearches,
         _savedSearchCounts,
         filter,
     ) { searches, latestCounts, filter ->
         searches.map { copySavedSearchCounts(it, latestCounts) }
             .withPositiveCount(filter.status)
-    }
+    }.shareInViewModel()
 
-    val allFeeds = account.taggedFeeds
+    val allFeeds: Flow<List<Feed>> = taggedFeeds
 
-    val showOnboarding = allFeeds.map { it.isEmpty() }
+    val showOnboarding = allFeeds.map { it.isEmpty() && account.source == Source.LOCAL }
 
-    val allSavedSearches = account.savedSearches
+    val allSavedSearches: Flow<List<SavedSearch>> = accountSavedSearches
 
-    val allFolders = account.folders
+    val allFolders: Flow<List<Folder>> = accountFolders
 
     val topLevelFeeds = combine(
-        account.feeds,
+        accountFeeds,
         _counts,
         filter,
     ) { feeds, latestCounts, filter ->
         feeds.filter { !it.isReadLater }
             .map { copyFeedCounts(it, latestCounts) }
             .withPositiveCount(filter.status)
-    }
+    }.shareInViewModel()
 
     val readLaterFeed: Flow<Feed?> = combine(
-        account.feeds,
+        accountFeeds,
         _counts,
     ) { feeds, latestCounts ->
         feeds.find { it.isReadLater }
             ?.let { copyFeedCounts(it, latestCounts) }
-    }
+    }.shareInViewModel()
 
     val currentFeed: Flow<Feed?> = combine(allFeeds, filter) { feeds, filter ->
         if (filter is ArticleFilter.Feeds) {
@@ -205,7 +262,7 @@ class ArticleScreenViewModel(
             folders = folders,
             feeds = feeds,
         )
-    }
+    }.flowOn(computeDispatcher)
 
     private val _sidebarItem = MutableStateFlow<SidebarItem?>(null)
 
@@ -272,9 +329,6 @@ class ArticleScreenViewModel(
     val showUnauthorizedMessage: Boolean
         get() = _showUnauthorizedMessage == UnauthorizedMessageState.SHOW
 
-    val article: Article?
-        get() = _article
-
     val searchQuery: Flow<String>
         get() = _searchQuery
 
@@ -284,6 +338,22 @@ class ArticleScreenViewModel(
     val nextFilter: Flow<SidebarItem?> = _sidebarItem.map { it?.next }
 
     init {
+        viewModelScope.launch {
+            listSession.flatMapLatest(::listPagerKeys).collect { key ->
+                if (key != articleListKey) {
+                    _articleList.value = buildArticleList(key)
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            appPreferences.filter.changes().collect { persisted ->
+                if (persisted != latestFilter) {
+                    applyFilter(persisted)
+                }
+            }
+        }
+
         viewModelScope.launch {
             sidebarListener.collect {
                 _sidebarItem.value = it
@@ -361,11 +431,25 @@ class ArticleScreenViewModel(
             val articleIDs = account.unreadArticleIDs(
                 filter = filter,
                 range = range,
-                sortOrder = sortOrder.value,
+                sortOrder = sortOrder(filter),
                 query = query,
+                since = listSession.value.since,
             )
 
-            account.markAllRead(articleIDs)
+            val clearsList = range == MarkRead.All && filter == latestFilter
+
+            if (clearsList || range != MarkRead.All) {
+                account.markAllRead(articleIDs)
+            } else {
+                account.markAllRead(
+                    articleIDs,
+                    lastReadAt = listSession.value.hiddenReadAt.toZonedDateTime(),
+                )
+            }
+
+            if (clearsList) {
+                startListSession(latestFilter)
+            }
 
             launchIO {
                 notificationHelper.dismissNotifications(articleIDs)
@@ -407,12 +491,18 @@ class ArticleScreenViewModel(
 
     fun removeFeed(
         feedID: String,
+        completion: (result: Result<Unit>) -> Unit,
     ) {
         viewModelScope.launchIO {
-            account.removeFeed(feedID = feedID)
-                .onSuccess {
+            account.removeFeed(feedID = feedID).fold(
+                onSuccess = {
                     resetToDefaultFilter()
+                    completion(Result.success(Unit))
+                },
+                onFailure = {
+                    completion(Result.failure(it))
                 }
+            )
         }
     }
 
@@ -544,7 +634,7 @@ class ArticleScreenViewModel(
             mapOf(
                 "articleID" to articleID,
                 "range" to range.toString(),
-                "sortOrder" to sortOrder.value.toString(),
+                "sortOrder" to sortOrder(latestFilter).toString(),
                 "highWaterMark" to _scrollHighWaterMark,
             )
         )
@@ -553,8 +643,9 @@ class ArticleScreenViewModel(
             val articleIDs = account.unreadArticleIDs(
                 filter = latestFilter,
                 range = range,
-                sortOrder = sortOrder.value,
+                sortOrder = sortOrder(latestFilter),
                 query = _searchQuery.value,
+                since = listSession.value.since,
             )
 
             CapyLog.debug(
@@ -570,65 +661,8 @@ class ArticleScreenViewModel(
         }
     }
 
-    fun selectArticle(articleID: String, onComplete: (article: Article) -> Unit = {}) {
-        if (_article?.id == articleID) {
-            return
-        }
-
-        viewModelScope.launchIO {
-            val article = buildArticle(articleID) ?: return@launchIO
-            _article = article
-
-            launchIO {
-                markRead(articleID)
-            }
-
-            launchUI {
-                onComplete(article)
-            }
-
-            if (article.fullContent == Article.FullContentState.LOADING) {
-                fullContentJob?.cancel()
-
-                fullContentJob = viewModelScope.launchIO { fetchFullContent(article) }
-            }
-        }
-    }
-
-    fun toggleArticleRead() {
-        _article?.let { article ->
-            viewModelScope.launch {
-                if (article.read) {
-                    markUnread(article.id)
-                } else {
-                    markRead(article.id)
-                }
-            }
-
-            _article = article.copy(read = !article.read)
-        }
-    }
-
-    fun toggleArticleStar() {
-        _article?.let { article ->
-            viewModelScope.launch {
-                if (article.starred) {
-                    removeStar(article.id)
-                } else {
-                    addStar(article.id)
-                }
-
-                _article = article.copy(starred = !article.starred)
-            }
-        }
-    }
-
     fun dismissUnauthorizedMessage() {
         _showUnauthorizedMessage = UnauthorizedMessageState.LATER
-    }
-
-    fun clearArticle() {
-        _article = null
     }
 
     fun startSearch() {
@@ -636,37 +670,27 @@ class ArticleScreenViewModel(
     }
 
     fun clearSearch() {
-        if (_searchQuery.value.isNotBlank()) {
-            clearArticle()
-        }
         _searchQuery.value = ""
         _searchState.value = SearchState.INACTIVE
-        resetScrollHighWaterMark()
     }
 
     fun updateSearch(query: String) {
-        clearArticle()
         _searchQuery.value = query
-        resetScrollHighWaterMark()
     }
 
     fun addStarAsync(articleID: String) {
-        toggleCurrentStarred(articleID)
         addStar(articleID)
     }
 
     fun removeStarAsync(articleID: String) = viewModelScope.launchIO {
-        toggleCurrentStarred(articleID)
         removeStar(articleID)
     }
 
     fun markReadAsync(articleID: String) = viewModelScope.launchIO {
-        toggleCurrentRead(articleID)
         markRead(articleID)
     }
 
     fun markUnreadAsync(articleID: String) = viewModelScope.launchIO {
-        toggleCurrentRead(articleID)
         markUnread(articleID)
     }
 
@@ -702,33 +726,29 @@ class ArticleScreenViewModel(
         updateFilter(ArticleFilter.default())
     }
 
-    private fun toggleCurrentStarred(articleID: String) {
-        _article?.let { article ->
-            if (articleID == article.id) {
-                _article = article.copy(starred = !article.starred)
-            }
-        }
-    }
-
-    private fun toggleCurrentRead(articleID: String) {
-        _article?.let { article ->
-            if (articleID == article.id) {
-                _article = article.copy(read = !article.read)
-            }
-        }
-    }
-
     private fun updateFilter(filter: ArticleFilter) {
-        appPreferences.filter.set(filter)
+        applyFilter(filter)
 
-        clearArticle()
+        appPreferences.filter.set(filter)
+    }
+
+    private fun applyFilter(filter: ArticleFilter) {
+        _filter.value = filter
+
         resetScrollHighWaterMark()
 
-        updateArticlesSince()
+        startListSession(filter)
     }
 
     private fun updateArticlesSince() {
-        articlesSince.value = OffsetDateTime.now().plusSeconds(1)
+        startListSession(latestFilter)
+    }
+
+    private fun startListSession(filter: ArticleFilter) {
+        val session = ListSession(filter = filter, since = OffsetDateTime.now().plusSeconds(1))
+        listSession.value = session
+        // Share the list's session cutoff so the reader's neighbor pinning matches the list exactly.
+        articleCutoff.set(session.since)
     }
 
     private fun copyFolderCounts(
@@ -744,6 +764,13 @@ class ArticleScreenViewModel(
         )
     }
 
+    private fun <T> Flow<T>.shareInViewModel(): Flow<T> =
+        flowOn(computeDispatcher).shareIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0),
+            replay = 1,
+        )
+
     private fun copyFeedCounts(feed: Feed, counts: Map<String, Long>): Feed {
         return feed.copy(count = counts.getOrDefault(feed.id, 0))
     }
@@ -753,91 +780,6 @@ class ArticleScreenViewModel(
         counts: Map<String, Long>
     ): SavedSearch {
         return savedSearch.copy(count = counts.getOrDefault(savedSearch.id, 0))
-    }
-
-    private suspend fun buildArticle(articleID: String): Article? {
-        val article = account.findArticle(articleID = articleID) ?: return null
-
-        val fullContent = if (enableStickyFullContent && article.enableStickyFullContent) {
-            Article.FullContentState.LOADING
-        } else {
-            Article.FullContentState.NONE
-        }
-
-        val content = when (fullContent) {
-            Article.FullContentState.LOADING -> ""
-            else -> article.defaultContent
-        }
-
-        return article.copy(
-            read = true,
-            content = content,
-            fullContent = fullContent
-        )
-    }
-
-    fun fetchFullContentAsync(article: Article? = _article) {
-        article ?: return
-
-        viewModelScope.launchIO {
-            if (enableStickyFullContent && !account.isFullContentEnabled(feedID = article.feedID)) {
-                account.enableStickyContent(article.feedID)
-            }
-
-            _article = article.copy(fullContent = Article.FullContentState.LOADING)
-
-            _article?.let { fetchFullContent(it) }
-        }
-    }
-
-    fun resetFullContent() {
-        val article = _article ?: return
-
-        _article = article.copy(
-            content = article.defaultContent,
-            fullContent = Article.FullContentState.NONE
-        )
-
-        if (enableStickyFullContent) {
-            viewModelScope.launch {
-                account.disableStickyContent(article.feedID)
-            }
-        }
-    }
-
-    private suspend fun fetchFullContent(article: Article) {
-        account.fetchFullContent(article)
-            .fold(
-                onSuccess = { value ->
-                    if (_article?.id == article.id) {
-                        _article = article.copy(
-                            content = value,
-                            fullContent = Article.FullContentState.LOADED
-                        )
-                    }
-                },
-                onFailure = {
-                    if (_article?.id != article.id) {
-                        return
-                    }
-                    _article = article.copy(
-                        content = article.defaultContent,
-                        fullContent = Article.FullContentState.ERROR
-                    )
-
-                    CapyLog.warn(
-                        "full_content",
-                        mapOf(
-                            "error_type" to it::class.simpleName,
-                            "error_message" to it.message
-                        )
-                    )
-
-                    viewModelScope.launchUI {
-                        context.showFullContentErrorToast(it)
-                    }
-                }
-            )
     }
 
     private suspend fun openNextFeedOnAllRead(
@@ -896,8 +838,6 @@ class ArticleScreenViewModel(
     private val currentStatus: ArticleStatus
         get() = latestFilter.status
 
-    private val enableStickyFullContent: Boolean
-        get() = appPreferences.enableStickyFullContent.get()
     private val context: Context
         get() = application.applicationContext
 
@@ -961,4 +901,28 @@ fun countableStatus(filter: ArticleFilter): ArticleStatus {
         ArticleStatus.STARRED -> ArticleStatus.STARRED
         else -> UNREAD
     }
+}
+
+/** Reactive inputs that, when any changes, rebuild an article [PagingData] flow. */
+private data class ArticlePagerKey(
+    val filter: ArticleFilter,
+    val query: String?,
+    val since: OffsetDateTime,
+    val sort: SortOrder,
+)
+
+class ArticleListPage(
+    val filter: ArticleFilter,
+    val sortOrder: SortOrder,
+    val articles: Flow<PagingData<Article>>,
+)
+
+private data class ListSession(
+    val filter: ArticleFilter,
+    val since: OffsetDateTime,
+) {
+    // [since] is a second ahead of the session's start; two seconds back also clears the
+    // reader's cutoff.
+    val hiddenReadAt: OffsetDateTime
+        get() = since.minusSeconds(2)
 }

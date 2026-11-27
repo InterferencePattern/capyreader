@@ -15,7 +15,6 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.capyreader.app.common.AudioEnclosure
-import com.capyreader.app.notifications.NotificationHelper
 import com.capyreader.app.preferences.AppPreferences
 import com.google.common.util.concurrent.ListenableFuture
 import com.jocmp.capy.logging.CapyLog
@@ -49,25 +48,23 @@ class AudioPlayerController(
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
-    private var positionUpdateJob: Job? = null
     private val mainScope = CoroutineScope(Dispatchers.Main)
+
+    private var preloadJob: Job? = null
 
     // Passages the player does not hold yet. Each is handed over shortly before the one before
     // it ends rather than up front, so abandoning a Spoken Article halfway never pays for the
     // rest of it. See ADR-0001.
     private var queuedUrls: List<String> = emptyList()
 
-    // The article the current audio belongs to, as (articleID, feedID).
-    private var source: Pair<String?, String?> = null to null
+    private val _player = MutableStateFlow<Player?>(null)
+    val player: StateFlow<Player?> = _player.asStateFlow()
 
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
 
-    private val _currentPosition = MutableStateFlow(0L)
-    val currentPosition: StateFlow<Long> = _currentPosition.asStateFlow()
-
-    private val _duration = MutableStateFlow(0L)
-    val duration: StateFlow<Long> = _duration.asStateFlow()
+    private val _isBuffering = MutableStateFlow(false)
+    val isBuffering: StateFlow<Boolean> = _isBuffering.asStateFlow()
 
     private val _currentAudio = MutableStateFlow<AudioEnclosure?>(null)
     val currentAudio: StateFlow<AudioEnclosure?> = _currentAudio.asStateFlow()
@@ -98,11 +95,13 @@ class AudioPlayerController(
             try {
                 val controller = controllerFuture?.get()
                 mediaController = controller
+                _player.value = controller
                 controller?.let {
                     setupPlayerListener(it)
                     onReady(it)
                 }
             } catch (e: Exception) {
+                _isBuffering.value = false
                 CapyLog.error("audio_player", e)
             }
         }, ContextCompat.getMainExecutor(context))
@@ -110,19 +109,23 @@ class AudioPlayerController(
 
     private fun setupPlayerListener(controller: MediaController) {
         controller.addListener(object : Player.Listener {
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                _isPlaying.value = isPlaying
-                if (isPlaying) {
-                    startPositionUpdates()
+            override fun onEvents(player: Player, events: Player.Events) {
+                _isPlaying.value = player.isPlaying
+                _isBuffering.value = player.playWhenReady &&
+                        player.playbackState == Player.STATE_BUFFERING
+
+                if (player.isPlaying) {
+                    // Playing again after a failure, whichever control restarted it: the mini
+                    // player's own play button prepares an idle player without going through
+                    // [resume].
+                    _playbackError.value = null
+                    startPreloading(controller)
                 } else {
-                    stopPositionUpdates()
+                    stopPreloading()
                 }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY) {
-                    _duration.value = controller.duration
-                }
                 if (playbackState == Player.STATE_ENDED) {
                     // Normally empty by now -- [preloadNextPassage] hands each Passage over
                     // before the one before it ends. This is the fallback for a Passage whose
@@ -153,16 +156,10 @@ class AudioPlayerController(
 
     /**
      * Plays [audio]. A Spoken Article passes the URIs of its remaining Passages as [queuedUrls];
-     * each is loaded only once the one before it finishes. [articleID] and [feedID] ride along on
-     * the playlist item so tapping the media notification reopens the article being played.
+     * each is loaded only once the one before it finishes.
      */
     @OptIn(UnstableApi::class)
-    fun play(
-        audio: AudioEnclosure,
-        queuedUrls: List<String> = emptyList(),
-        articleID: String? = null,
-        feedID: String? = null,
-    ) {
+    fun play(audio: AudioEnclosure, queuedUrls: List<String> = emptyList()) {
         mainScope.launch {
             val currentUrl = _currentAudio.value?.url
 
@@ -173,14 +170,10 @@ class AudioPlayerController(
 
             _playbackError.value = null
             this@AudioPlayerController.queuedUrls = queuedUrls
-            source = articleID to feedID
+            _currentAudio.value = audio
+            _isBuffering.value = true
 
             ensureController { controller ->
-                _currentAudio.value = audio
-                audio.durationSeconds?.let {
-                    _duration.value = it * 1000
-                }
-
                 load(controller, audio.url)
             }
         }
@@ -220,10 +213,12 @@ class AudioPlayerController(
                     .setTitle(audio?.title)
                     .setArtist(audio?.feedName)
                     .setArtworkUri(audio?.artworkUrl?.let { Uri.parse(it) })
+                    // Read back by [MediaPlaybackService] so tapping the notification opens the
+                    // article being heard.
                     .setExtras(
                         bundleOf(
-                            NotificationHelper.ARTICLE_ID_KEY to source.first,
-                            NotificationHelper.FEED_ID_KEY to source.second,
+                            MediaPlaybackService.ARTICLE_ID_KEY to audio?.articleID,
+                            MediaPlaybackService.FEED_ID_KEY to audio?.feedID,
                         )
                     )
                     .build()
@@ -265,33 +260,6 @@ class AudioPlayerController(
         }
     }
 
-    fun seekTo(positionMs: Long) {
-        mainScope.launch {
-            mediaController?.seekTo(positionMs)
-            _currentPosition.value = positionMs
-        }
-    }
-
-    fun skipBack() {
-        mainScope.launch {
-            mediaController?.let { controller ->
-                val newPosition = SkipCalculator.skipBack(controller.currentPosition)
-                controller.seekTo(newPosition)
-                _currentPosition.value = newPosition
-            }
-        }
-    }
-
-    fun skipForward() {
-        mainScope.launch {
-            mediaController?.let { controller ->
-                val newPosition = SkipCalculator.skipForward(controller.currentPosition, controller.duration)
-                controller.seekTo(newPosition)
-                _currentPosition.value = newPosition
-            }
-        }
-    }
-
     fun dismiss() {
         mainScope.launch {
             mediaController?.let { controller ->
@@ -302,39 +270,36 @@ class AudioPlayerController(
             _currentAudio.value = null
             _playbackError.value = null
             _isPlaying.value = false
-            _currentPosition.value = 0L
-            _duration.value = 0L
+            _isBuffering.value = false
         }
     }
 
     fun release() {
-        stopPositionUpdates()
+        stopPreloading()
         controllerFuture?.let {
             MediaController.releaseFuture(it)
         }
         mediaController = null
+        _player.value = null
         controllerFuture = null
     }
 
-    private fun startPositionUpdates() {
-        stopPositionUpdates()
-        positionUpdateJob = mainScope.launch {
-            while (isActive) {
-                mediaController?.let {
-                    _currentPosition.value = it.currentPosition
-                    if (_duration.value == 0L && it.duration > 0) {
-                        _duration.value = it.duration
-                    }
-                    // Only runs while playing, which is exactly when a Passage is worth fetching.
-                    preloadNextPassage(it)
-                }
+    /** Polls only while playing, which is exactly when a Passage is worth fetching. */
+    private fun startPreloading(controller: MediaController) {
+        if (preloadJob?.isActive == true || queuedUrls.isEmpty()) {
+            return
+        }
+
+        preloadJob = mainScope.launch {
+            while (isActive && queuedUrls.isNotEmpty()) {
+                preloadNextPassage(controller)
                 delay(500)
             }
         }
     }
 
-    private fun stopPositionUpdates() {
-        positionUpdateJob?.cancel()
-        positionUpdateJob = null
+    private fun stopPreloading() {
+        preloadJob?.cancel()
+        preloadJob = null
     }
 }

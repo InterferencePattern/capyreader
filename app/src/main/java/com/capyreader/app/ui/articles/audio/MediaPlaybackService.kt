@@ -26,7 +26,7 @@ import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import com.capyreader.app.MainActivity
 import com.capyreader.app.R
-import com.capyreader.app.notifications.NotificationHelper
+import com.capyreader.app.ui.DeepLink
 import com.capyreader.app.ui.articles.audio.speech.SpeechCacheFlagResolver
 import com.capyreader.app.ui.articles.audio.speech.SpeechDataSourceResolver
 import com.google.common.collect.ImmutableList
@@ -45,6 +45,10 @@ class MediaPlaybackService : MediaSessionService() {
     companion object {
         const val CUSTOM_COMMAND_SKIP_BACK = "SKIP_BACK_30"
         const val CUSTOM_COMMAND_SKIP_FORWARD = "SKIP_FORWARD_30"
+
+        /** Media item extras naming the article the audio belongs to. */
+        const val ARTICLE_ID_KEY = "article_id"
+        const val FEED_ID_KEY = "feed_id"
     }
 
     @OptIn(UnstableApi::class)
@@ -93,6 +97,8 @@ class MediaPlaybackService : MediaSessionService() {
                 true
             )
             .setHandleAudioBecomingNoisy(true)
+            .setSeekBackIncrementMs(SkipCalculator.SKIP_DURATION_MS)
+            .setSeekForwardIncrementMs(SkipCalculator.SKIP_DURATION_MS)
             .build()
 
         val notificationProvider = DefaultMediaNotificationProvider(this)
@@ -137,9 +143,21 @@ class MediaPlaybackService : MediaSessionService() {
 
     private fun sessionActivity(mediaItem: MediaItem?): PendingIntent {
         val extras = mediaItem?.mediaMetadata?.extras
-        val intent = Intent(this, MainActivity::class.java).apply {
-            putExtra(NotificationHelper.ARTICLE_ID_KEY, extras?.getString(NotificationHelper.ARTICLE_ID_KEY))
-            putExtra(NotificationHelper.FEED_ID_KEY, extras?.getString(NotificationHelper.FEED_ID_KEY))
+        val articleID = extras?.getString(ARTICLE_ID_KEY)
+        // MainActivity is singleTask, so an open app takes this through onNewIntent rather than
+        // being rebuilt. With nothing playing, the tap just brings the app forward.
+        val intent = if (articleID == null) {
+            Intent(this, MainActivity::class.java)
+        } else {
+            Intent(
+                Intent.ACTION_VIEW,
+                DeepLink.articleUri(
+                    articleID = articleID,
+                    feedID = extras.getString(FEED_ID_KEY),
+                ),
+                this,
+                MainActivity::class.java,
+            )
         }
 
         return PendingIntent.getActivity(

@@ -47,15 +47,15 @@ class SpokenArticlePlayer(
 
         audioController.play(
             AudioEnclosure(
+                articleID = article.id,
                 url = uris.first(),
                 title = article.title,
                 feedName = article.feedName,
                 durationSeconds = null,
                 artworkUrl = null,
+                feedID = article.feedID,
             ),
             queuedUrls = uris.drop(1),
-            articleID = article.id,
-            feedID = article.feedID,
         )
 
         return null

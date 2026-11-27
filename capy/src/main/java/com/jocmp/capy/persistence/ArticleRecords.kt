@@ -222,35 +222,35 @@ class ArticleRecords(
     }
 
     fun countAll(status: ArticleStatus): Flow<Map<String, Long>> {
-        val (read, starred) = status.forCounts
+        val queries = database.articlesQueries
+        val mapper = { feedID: String?, count: Long -> feedID.orEmpty() to count }
 
-        return database.articlesQueries.countAll(
-            read = read,
-            starred = starred,
-        )
+        val query = if (status == ArticleStatus.STARRED) {
+            queries.countAllStarred(mapper)
+        } else {
+            queries.countAllUnread(mapper)
+        }
+
+        return query
             .asFlow()
             .mapToList(Dispatchers.IO)
-            .map { list ->
-                list.associate {
-                    val feedID = it.feed_id ?: ""
-
-                    feedID to it.COUNT
-                }
-            }
+            .map { it.toMap() }
     }
 
     fun countAllBySavedSearch(status: ArticleStatus): Flow<Map<String, Long>> {
-        val (read, starred) = status.forCounts
+        val queries = database.articlesQueries
+        val mapper = { savedSearchID: String, count: Long -> savedSearchID to count }
 
-        return database.articlesQueries.countAllBySavedSearch(
-            read = read,
-            starred = starred,
-        )
+        val query = if (status == ArticleStatus.STARRED) {
+            queries.countAllStarredBySavedSearch(mapper)
+        } else {
+            queries.countAllUnreadBySavedSearch(mapper)
+        }
+
+        return query
             .asFlow()
             .mapToList(Dispatchers.IO)
-            .map { list ->
-                list.associate { it.saved_search_id to it.COUNT }
-            }
+            .map { it.toMap() }
     }
 
     fun countUnread(
@@ -320,11 +320,71 @@ class ArticleRecords(
         return database.articlesQueries.filterUnreadStatuses(ids).executeAsList()
     }
 
+    /**
+     * The previous/next article id relative to [articleID] in the order/membership [filter] shows.
+     * [since] is the session cutoff (keeps this-session reads/unstars pinned), matching the list.
+     */
+    fun neighbors(
+        filter: ArticleFilter,
+        sortOrder: SortOrder,
+        since: java.time.OffsetDateTime?,
+        articleID: String,
+        query: String? = null,
+    ): Pair<String?, String?> {
+        return when (filter) {
+            is ArticleFilter.Articles -> byStatus.neighbors(
+                filter.articleStatus,
+                sortOrder = sortOrder,
+                since = since,
+                articleID = articleID,
+                query = query,
+            )
+
+            is ArticleFilter.Feeds -> byFeed.neighbors(
+                feedIDs = listOf(filter.feedID),
+                status = filter.feedStatus,
+                sortOrder = sortOrder,
+                since = since,
+                priority = FeedPriority.FEED,
+                articleID = articleID,
+                query = query,
+            )
+
+            is ArticleFilter.Folders -> byFeed.neighbors(
+                feedIDs = folderFeedIDs(filter),
+                status = filter.status,
+                sortOrder = sortOrder,
+                since = since,
+                priority = FeedPriority.CATEGORY,
+                articleID = articleID,
+                query = query,
+            )
+
+            is ArticleFilter.SavedSearches -> bySavedSearch.neighbors(
+                savedSearchID = filter.savedSearchID,
+                status = filter.status,
+                sortOrder = sortOrder,
+                since = since,
+                articleID = articleID,
+                query = query,
+            )
+
+            is ArticleFilter.Today -> byToday.neighbors(
+                status = filter.status,
+                sortOrder = sortOrder,
+                since = since,
+                articleID = articleID,
+                query = query,
+            )
+        }
+    }
+
     fun unreadArticleIDs(
         filter: ArticleFilter,
         range: MarkRead,
         sortOrder: SortOrder,
         query: String?,
+        since: java.time.OffsetDateTime? = null,
     ): List<String> {
         val ids = when (filter) {
             is ArticleFilter.Articles -> byStatus.unreadArticleIDs(
@@ -367,6 +427,7 @@ class ArticleRecords(
                 range = range,
                 sortOrder = sortOrder,
                 query = query,
+                since = since,
             )
         }
 

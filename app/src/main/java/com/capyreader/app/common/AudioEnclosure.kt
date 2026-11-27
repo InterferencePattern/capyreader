@@ -8,18 +8,22 @@ import kotlinx.serialization.json.Json
 
 @Serializable
 data class AudioEnclosure(
+    val articleID: String,
     val url: String,
     val title: String,
     val feedName: String,
     val durationSeconds: Long?,
-    val artworkUrl: String?
+    val artworkUrl: String?,
+    // Lets a tap on the media notification land in the feed the audio came from, as an article
+    // notification does, rather than resetting the list to its default filter.
+    val feedID: String? = null,
 ) {
     companion object
 }
 
 // A Spoken Article is represented by this same type with a synthetic `capytts://` URL --
-// see CONTEXT.md. The floating player uses this scheme, not missing duration metadata, to
-// decide whether a seek bar makes sense.
+// see CONTEXT.md. The reader uses this scheme, not missing duration metadata, to tell the
+// article it is showing being spoken from a podcast enclosure of the same article playing.
 const val SPOKEN_ARTICLE_SCHEME = "capytts"
 
 val AudioEnclosure.isSpokenArticle: Boolean

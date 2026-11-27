@@ -12,13 +12,19 @@ import com.jocmp.capy.ArticleFilter
 import com.jocmp.capy.ArticleStatus
 import com.jocmp.capy.Feed
 import com.jocmp.capy.Folder
+import com.jocmp.capy.MarkRead
 import com.jocmp.capy.accounts.Source
+import com.jocmp.capy.articles.SortOrder
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.slot
+import io.mockk.verify
 import java.time.ZonedDateTime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -26,9 +32,13 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -45,6 +55,7 @@ class ArticleScreenViewModelTest {
     private lateinit var account: Account
     private lateinit var appPreferences: AppPreferences
     private lateinit var notificationHelper: NotificationHelper
+    private val articleCutoff = ArticleSessionCutoff()
 
     @Before
     fun setUp() {
@@ -105,6 +116,28 @@ class ArticleScreenViewModelTest {
 
         assertTrue(viewModel.refreshInitialized)
         assertFalse(viewModel.refreshingAll)
+    }
+
+    @Test
+    fun `shows onboarding for a local account without feeds`() = runTest {
+        val viewModel = buildViewModel()
+
+        viewModel.showOnboarding.test {
+            assertTrue(awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `skips onboarding for a hosted account without feeds`() = runTest {
+        every { account.source } returns Source.FEEDBIN
+
+        val viewModel = buildViewModel()
+
+        viewModel.showOnboarding.test {
+            assertFalse(awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
     }
 
     @Test
@@ -223,6 +256,120 @@ class ArticleScreenViewModelTest {
         )
     }
 
+    @Test
+    fun `selectStatus updates the filter without waiting on preferences`() = runTest {
+        appPreferences.filter.set(ArticleFilter.Articles(articleStatus = ArticleStatus.STARRED))
+
+        val viewModel = buildViewModel()
+        advanceUntilIdle()
+
+        val starredList = viewModel.articleList.value
+
+        viewModel.selectStatus(ArticleStatus.UNREAD)
+
+        val expected = ArticleFilter.Articles(articleStatus = ArticleStatus.UNREAD)
+        assertEquals(expected, viewModel.filter.value)
+        assertEquals(expected, appPreferences.filter.get())
+
+        advanceUntilIdle()
+
+        assertEquals(expected, viewModel.articleList.value.filter)
+        assertTrue(starredList !== viewModel.articleList.value)
+    }
+
+    @Test
+    fun `applies filters persisted outside the view model`() = runTest {
+        val viewModel = buildViewModel()
+        advanceUntilIdle()
+
+        val deepLinked = ArticleFilter.Feeds(
+            feedID = "1",
+            folderTitle = null,
+            feedStatus = ArticleStatus.UNREAD
+        )
+        appPreferences.filter.set(deepLinked)
+        advanceUntilIdle()
+
+        assertEquals(deepLinked, viewModel.filter.value)
+    }
+
+    @Test
+    fun `mark all read on the shown list starts a new list session`() = runTest {
+        val unread = ArticleFilter.Articles(articleStatus = ArticleStatus.UNREAD)
+        appPreferences.filter.set(unread)
+        val viewModel = buildViewModel()
+        advanceUntilIdle()
+        val listBefore = viewModel.articleList.value
+        val cutoffBefore = articleCutoff.value
+
+        viewModel.markAllRead(filter = unread)
+        waitFor { articleCutoff.value != cutoffBefore }
+        advanceUntilIdle()
+
+        assertNotSame(listBefore, viewModel.articleList.value)
+    }
+
+    @Test
+    fun `mark above keeps the list session so read rows stay`() = runTest {
+        val unread = ArticleFilter.Articles(articleStatus = ArticleStatus.UNREAD)
+        appPreferences.filter.set(unread)
+        val viewModel = buildViewModel()
+        advanceUntilIdle()
+        val listBefore = viewModel.articleList.value
+
+        val lastReadAt = slot<ZonedDateTime>()
+
+        viewModel.markAllRead(filter = unread, range = MarkRead.After("article"))
+        coVerify(timeout = 5_000) { account.markAllRead(any(), capture(lastReadAt), any()) }
+        advanceUntilIdle()
+
+        assertSame(listBefore, viewModel.articleList.value)
+        val cutoff = articleCutoff.value!!.toEpochSecond()
+        assertTrue(lastReadAt.captured.toEpochSecond() >= cutoff - 1)
+    }
+
+    @Test
+    fun `markAllRead uses the sort order for the filter status`() = runTest {
+        appPreferences.articleListOptions.getSortOrder(ArticleStatus.UNREAD).set(SortOrder.OLDEST_FIRST)
+        val unread = ArticleFilter.Articles(articleStatus = ArticleStatus.UNREAD)
+        val starred = ArticleFilter.Articles(articleStatus = ArticleStatus.STARRED)
+        appPreferences.filter.set(unread)
+
+        val viewModel = buildViewModel()
+
+        viewModel.markAllRead(filter = unread)
+        viewModel.markAllRead(filter = starred)
+        advanceUntilIdle()
+
+        verify {
+            account.unreadArticleIDs(
+                filter = unread,
+                range = any(),
+                sortOrder = SortOrder.OLDEST_FIRST,
+                query = any(),
+                since = any(),
+            )
+        }
+        verify {
+            account.unreadArticleIDs(
+                filter = starred,
+                range = any(),
+                sortOrder = SortOrder.NEWEST_FIRST,
+                query = any(),
+                since = any(),
+            )
+        }
+    }
+
+    // launchIO runs on the real IO dispatcher, outside the test scheduler.
+    private suspend fun waitFor(condition: () -> Boolean) {
+        withContext(Dispatchers.Default) {
+            withTimeout(5_000) {
+                while (!condition()) delay(10)
+            }
+        }
+    }
+
     private fun buildViewModel(
         syncFlushInterval: kotlin.time.Duration? = null,
     ): ArticleScreenViewModel {
@@ -234,7 +381,9 @@ class ArticleScreenViewModelTest {
             application = application,
             notificationHelper = notificationHelper,
             ioDispatcher = testDispatcher,
+            computeDispatcher = testDispatcher,
             syncFlushInterval = syncFlushInterval,
+            articleCutoff = articleCutoff,
         )
     }
 }
