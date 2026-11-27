@@ -1,0 +1,49 @@
+name: Upstream release check
+
+on:
+  schedule:
+    - cron: "0 14 * * 1" # Mondays
+  workflow_dispatch:
+
+permissions:
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      UPSTREAM: jocmp/capyreader
+    steps:
+      - name: Open an issue for a new stable upstream release
+        run: |
+          # /releases/latest never returns pre-releases, so nightlies are skipped
+          tag=$(gh api "repos/$UPSTREAM/releases/latest" --jq .tag_name)
+          title="Upstream release $tag"
+
+          if [ -n "$(gh issue list --state all --search "\"$title\" in:title" --json number --jq '.[0].number')" ]; then
+            echo "Already filed $title"; exit 0
+          fi
+
+          # Commits in upstream's tag that our main lacks (same fork network)
+          compare="repos/$GH_REPO/compare/main...${UPSTREAM%/*}:${UPSTREAM#*/}:$tag"
+          ahead=$(gh api "$compare" --jq .ahead_by)
+          if [ "$ahead" = "0" ]; then
+            echo "main already contains $tag"; exit 0
+          fi
+
+          {
+            echo "https://github.com/$UPSTREAM/releases/tag/$tag"
+            echo
+            gh api "repos/$UPSTREAM/releases/tags/$tag" --jq .body
+            echo
+            echo "### $ahead upstream commits not in main"
+            echo
+            # ponytail: compare API returns at most 250 commits; link covers the rest
+            gh api "$compare" --jq '.commits | reverse | .[] | "- \(.sha[0:8]) \(.commit.message | split("\n")[0])"'
+            echo
+            echo "Full diff: https://github.com/$GH_REPO/compare/main...${UPSTREAM%/*}:${UPSTREAM#*/}:$tag"
+          } > body.md
+
+          gh issue create --title "$title" --body-file body.md
