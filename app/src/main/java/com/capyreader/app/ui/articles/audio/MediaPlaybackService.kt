@@ -1,11 +1,13 @@
 package com.capyreader.app.ui.articles.audio
 
+import android.app.PendingIntent
 import android.content.Intent
 import android.os.Bundle
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
@@ -22,7 +24,9 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
+import com.capyreader.app.MainActivity
 import com.capyreader.app.R
+import com.capyreader.app.notifications.NotificationHelper
 import com.capyreader.app.ui.articles.audio.speech.SpeechCacheFlagResolver
 import com.capyreader.app.ui.articles.audio.speech.SpeechDataSourceResolver
 import com.google.common.collect.ImmutableList
@@ -117,9 +121,33 @@ class MediaPlaybackService : MediaSessionService() {
             }
         }
 
+        // Tapping the notification body opens the article being played, which changes as the
+        // playlist moves on.
+        player.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                mediaSession?.setSessionActivity(sessionActivity(mediaItem))
+            }
+        })
+
         mediaSession = MediaSession.Builder(this, player)
             .setCallback(MediaSessionCallback())
+            .setSessionActivity(sessionActivity(player.currentMediaItem))
             .build()
+    }
+
+    private fun sessionActivity(mediaItem: MediaItem?): PendingIntent {
+        val extras = mediaItem?.mediaMetadata?.extras
+        val intent = Intent(this, MainActivity::class.java).apply {
+            putExtra(NotificationHelper.ARTICLE_ID_KEY, extras?.getString(NotificationHelper.ARTICLE_ID_KEY))
+            putExtra(NotificationHelper.FEED_ID_KEY, extras?.getString(NotificationHelper.FEED_ID_KEY))
+        }
+
+        return PendingIntent.getActivity(
+            this,
+            0,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {

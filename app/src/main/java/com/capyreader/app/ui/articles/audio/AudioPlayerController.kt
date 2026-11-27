@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
+import androidx.core.os.bundleOf
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
@@ -14,6 +15,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.capyreader.app.common.AudioEnclosure
+import com.capyreader.app.notifications.NotificationHelper
 import com.capyreader.app.preferences.AppPreferences
 import com.google.common.util.concurrent.ListenableFuture
 import com.jocmp.capy.logging.CapyLog
@@ -54,6 +56,9 @@ class AudioPlayerController(
     // it ends rather than up front, so abandoning a Spoken Article halfway never pays for the
     // rest of it. See ADR-0001.
     private var queuedUrls: List<String> = emptyList()
+
+    // The article the current audio belongs to, as (articleID, feedID).
+    private var source: Pair<String?, String?> = null to null
 
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
@@ -148,10 +153,16 @@ class AudioPlayerController(
 
     /**
      * Plays [audio]. A Spoken Article passes the URIs of its remaining Passages as [queuedUrls];
-     * each is loaded only once the one before it finishes.
+     * each is loaded only once the one before it finishes. [articleID] and [feedID] ride along on
+     * the playlist item so tapping the media notification reopens the article being played.
      */
     @OptIn(UnstableApi::class)
-    fun play(audio: AudioEnclosure, queuedUrls: List<String> = emptyList()) {
+    fun play(
+        audio: AudioEnclosure,
+        queuedUrls: List<String> = emptyList(),
+        articleID: String? = null,
+        feedID: String? = null,
+    ) {
         mainScope.launch {
             val currentUrl = _currentAudio.value?.url
 
@@ -162,6 +173,7 @@ class AudioPlayerController(
 
             _playbackError.value = null
             this@AudioPlayerController.queuedUrls = queuedUrls
+            source = articleID to feedID
 
             ensureController { controller ->
                 _currentAudio.value = audio
@@ -208,6 +220,12 @@ class AudioPlayerController(
                     .setTitle(audio?.title)
                     .setArtist(audio?.feedName)
                     .setArtworkUri(audio?.artworkUrl?.let { Uri.parse(it) })
+                    .setExtras(
+                        bundleOf(
+                            NotificationHelper.ARTICLE_ID_KEY to source.first,
+                            NotificationHelper.FEED_ID_KEY to source.second,
+                        )
+                    )
                     .build()
             )
             .build()

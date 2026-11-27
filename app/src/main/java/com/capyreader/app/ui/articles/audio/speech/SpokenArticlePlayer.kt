@@ -54,6 +54,8 @@ class SpokenArticlePlayer(
                 artworkUrl = null,
             ),
             queuedUrls = uris.drop(1),
+            articleID = article.id,
+            feedID = article.feedID,
         )
 
         return null

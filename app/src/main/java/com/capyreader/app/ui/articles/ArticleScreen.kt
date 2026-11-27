@@ -665,7 +665,11 @@ fun ArticleScreen(
                         },
                         onSelectMedia = { media = it },
                         onSelectAudio = { audio ->
-                            audioController.play(audio)
+                            audioController.play(
+                                audio,
+                                articleID = article.id,
+                                feedID = article.feedID,
+                            )
                         },
                         onPauseAudio = {
                             audioController.pause()
