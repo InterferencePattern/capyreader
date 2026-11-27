@@ -8,10 +8,14 @@ import kotlin.math.ceil
 
 private const val BLOCK_SEPARATOR = "\n\n"
 
-// Comfortably under OpenAI's 4,096-character ceiling; roughly four minutes of speech.
-const val MAX_PASSAGE_LENGTH = 4_000
+// Roughly seventy seconds of speech. Well under OpenAI's 4,096-character ceiling, because the
+// ceiling is not the binding constraint: `gpt-4o-mini-tts` generates its voice rather than
+// holding a fixed speaker embedding, and drifts -- sometimes into another voice entirely --
+// past a minute or two of continuous audio. Shorter Passages mean more requests and more
+// silence at Passage boundaries; that is the trade for a voice that stays put.
+const val MAX_PASSAGE_LENGTH = 1_200
 
-// The rate that makes MAX_PASSAGE_LENGTH four minutes. Voices differ, so this is an estimate
+// The rate that sets how long a Passage runs. Voices differ, so this is an estimate
 // and only ever presented as one.
 private const val CHARACTERS_PER_MINUTE = 1_000
 

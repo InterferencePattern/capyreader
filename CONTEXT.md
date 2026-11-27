@@ -46,12 +46,12 @@ boundaries are the only points at which playback can be interrupted or paid for 
 _Avoid_: Chunk, segment, part
 
 **Speech Provider**:
-The third-party service that turns **Speakable Text** into audio. The user supplies their own
-credentials; Capy never brokers access. Providers differ in what a **Passage** costs — an order
-of magnitude between them — but none is cheap enough to fetch a Passage the reader may never
-reach, so Capy fetches every Passage late whatever the provider. A provider need not be a
-company: an OpenAI-compatible server at an address the reader supplies is one too, and it may
-want no credentials at all.
+Whatever turns **Speakable Text** into audio, wherever it runs. Where credentials are needed the
+reader supplies their own; Capy never brokers access. A provider need not be a company: an
+OpenAI-compatible server at an address the reader supplies is one, and so is the reader's own
+device. Providers differ in what a **Passage** costs — an order of magnitude between the paid
+ones, and nothing at all on the device — but no provider is worth synthesizing a Passage the
+reader may never reach, so Capy resolves every Passage late whatever the provider.
 _Avoid_: TTS engine, backend, vendor
 
 **Voice**:

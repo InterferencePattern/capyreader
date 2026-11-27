@@ -163,6 +163,6 @@ class PassagesTest {
         assertEquals(1, spokenMinutes(1))
         assertEquals(1, spokenMinutes(1_000))
         assertEquals(2, spokenMinutes(1_001))
-        assertEquals(4, spokenMinutes(MAX_PASSAGE_LENGTH))
+        assertEquals(2, spokenMinutes(MAX_PASSAGE_LENGTH))
     }
 }
