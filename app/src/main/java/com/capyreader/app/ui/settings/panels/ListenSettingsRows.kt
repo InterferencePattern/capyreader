@@ -31,7 +31,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.capyreader.app.R
 import com.capyreader.app.common.RowItem
-import com.capyreader.app.ui.articles.audio.speech.OpenAISpeechProvider
+import com.capyreader.app.ui.articles.audio.speech.GeminiSpeechProvider
 import com.capyreader.app.ui.articles.audio.speech.SpeechProvider
 import com.capyreader.app.ui.articles.audio.speech.SpeechVoice
 import com.capyreader.app.ui.settings.PreferenceSelect
@@ -305,19 +305,19 @@ private fun Hint(text: String) {
 private fun SpeechVoiceRowPreview() {
     CapyTheme {
         SpeechVoiceRowView(
-            voice = "alloy",
+            voice = "Kore",
             updateVoice = {},
-            voiceLabel = OpenAISpeechProvider.voiceLabel,
+            voiceLabel = GeminiSpeechProvider.voiceLabel,
             listsVoices = true,
             voiceList = VoiceListState.Loaded(
                 listOf(
-                    SpeechVoice(id = "alloy", name = "Alloy"),
-                    SpeechVoice(id = "sage", name = "Sage"),
+                    SpeechVoice(id = "Kore", name = "Kore"),
+                    SpeechVoice(id = "Puck", name = "Puck"),
                 ),
             ),
             canListVoices = true,
-            requirementLabel = OpenAISpeechProvider.voicesRequirementLabel,
-            emptyLabel = OpenAISpeechProvider.voicesEmptyLabel,
+            requirementLabel = GeminiSpeechProvider.voicesRequirementLabel,
+            emptyLabel = GeminiSpeechProvider.voicesEmptyLabel,
             loadVoices = {},
             playSample = {},
             sampleError = null,

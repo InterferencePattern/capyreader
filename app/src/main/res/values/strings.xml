@@ -391,7 +391,7 @@
     <string name="listen_error_invalid_base_url">Add a valid base URL in Listen settings to hear articles.</string>
     <string name="settings_section_listen_speech">Speech</string>
     <string name="settings_listen_provider_label">Provider</string>
-    <string name="settings_listen_provider_openai">OpenAI</string>
+    <string name="settings_listen_provider_gemini">Google Gemini</string>
     <string name="settings_listen_provider_elevenlabs">ElevenLabs</string>
     <string name="settings_listen_provider_openai_compatible">OpenAI-compatible</string>
     <string name="settings_listen_api_key_label">API Key</string>

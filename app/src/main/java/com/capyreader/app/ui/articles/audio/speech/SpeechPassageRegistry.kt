@@ -7,6 +7,11 @@ class SpeechPassageRequest(
     val url: String,
     val headers: Map<String, String>,
     val body: ByteArray,
+    /**
+     * Whether the response is a [SpeechEventStream] of PCM rather than audio a player can read
+     * directly. Known before the request is sent, so only these responses are decoded.
+     */
+    val eventStream: Boolean = false,
 )
 
 /**

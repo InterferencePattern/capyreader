@@ -303,7 +303,7 @@ object SettingsRegistry {
             )
             Setting.CRASH_LOGS -> listOf(R.string.crash_log_export_item_subtitle)
             Setting.SPEECH_PROVIDER -> listOf(
-                R.string.settings_listen_provider_openai,
+                R.string.settings_listen_provider_gemini,
                 R.string.settings_listen_provider_elevenlabs,
                 R.string.settings_listen_provider_openai_compatible,
             )
