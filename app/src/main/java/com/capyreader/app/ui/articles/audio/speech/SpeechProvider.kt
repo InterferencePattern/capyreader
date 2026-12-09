@@ -105,15 +105,19 @@ interface SpeechProvider {
         // is still mid-initialization as null.
         val all: List<SpeechProvider>
             get() = listOf(
-                OpenAISpeechProvider,
+                GeminiSpeechProvider,
                 ElevenLabsSpeechProvider,
                 OpenAICompatibleSpeechProvider,
             )
 
         val default: SpeechProvider
-            get() = OpenAISpeechProvider
+            get() = GeminiSpeechProvider
 
-        /** Falls back to [default] so an unknown stored id can never leave Listen unusable. */
+        /**
+         * Falls back to [default] so an unknown stored id can never leave Listen unusable. This is
+         * also how a reader who had chosen the retired `openai` provider lands on Gemini: with no
+         * key or voice stored for it, Listen asks for both rather than failing.
+         */
         fun from(id: String) = all.find { it.id == id } ?: default
     }
 }

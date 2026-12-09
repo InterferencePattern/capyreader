@@ -29,6 +29,8 @@ import com.capyreader.app.R
 import com.capyreader.app.ui.DeepLink
 import com.capyreader.app.ui.articles.audio.speech.SpeechCacheFlagResolver
 import com.capyreader.app.ui.articles.audio.speech.SpeechDataSourceResolver
+import com.capyreader.app.ui.articles.audio.speech.SpeechEventStreamDataSource
+import com.capyreader.app.ui.articles.audio.speech.SpeechPcmExtractor
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -70,7 +72,8 @@ class MediaPlaybackService : MediaSessionService() {
             SpeechDataSourceResolver(),
         )
         val cacheDataSourceFactory = CacheDataSource.Factory()
-            .setUpstreamDataSourceFactory(resolvingDataSourceFactory)
+            // Below the cache, so it stores the playable PCM rather than the provider's events.
+            .setUpstreamDataSourceFactory(SpeechEventStreamDataSource.Factory(resolvingDataSourceFactory))
             .also { factory ->
                 cache?.let {
                     factory.setCache(it)
@@ -84,7 +87,7 @@ class MediaPlaybackService : MediaSessionService() {
             SpeechCacheFlagResolver(),
         )
 
-        val mediaSourceFactory = DefaultMediaSourceFactory(this)
+        val mediaSourceFactory = DefaultMediaSourceFactory(this, SpeechPcmExtractor.Factory())
             .setDataSourceFactory(cacheableDataSourceFactory)
 
         val exoPlayer = ExoPlayer.Builder(this)

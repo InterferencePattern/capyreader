@@ -5,11 +5,13 @@ import android.media.AudioAttributes
 import android.media.MediaPlayer
 import androidx.annotation.StringRes
 import com.capyreader.app.R
+import com.jocmp.capy.logging.CapyLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 
@@ -41,9 +43,11 @@ class VoiceSampler(
             start(synthesize(voice, provider, settings))
             null
         } catch (e: IOException) {
+            CapyLog.error("voice_sample", e)
             R.string.settings_listen_sample_failed
         } catch (e: IllegalStateException) {
             // A source MediaPlayer cannot decode lands here rather than as an IOException.
+            CapyLog.error("voice_sample", e)
             R.string.settings_listen_sample_failed
         }
     }
@@ -90,7 +94,8 @@ class VoiceSampler(
 
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
-                throw IOException("Sample request failed: ${response.code}")
+                // The provider's own explanation goes to the log, never to the screen.
+                throw IOException("Sample request failed: ${response.code} ${response.body.string().take(500)}")
             }
 
             // ponytail: one reused file, so samples cannot pile up in the cache. Sampling two
@@ -98,11 +103,23 @@ class VoiceSampler(
             val file = File(context.cacheDir, "voice-sample")
 
             response.body.byteStream().use { input ->
-                file.outputStream().use(input::copyTo)
+                if (speech.eventStream) {
+                    file.writeBytes(wav(SpeechEventStream(input)))
+                } else {
+                    file.outputStream().use(input::copyTo)
+                }
             }
 
             return file.path
         }
+    }
+
+    /** A sample is a sentence long, so it is gathered whole and given an exact header. */
+    private fun wav(events: SpeechEventStream): ByteArray {
+        val pcm = ByteArrayOutputStream()
+        generateSequence { events.nextAudio() }.forEach(pcm::write)
+
+        return SpeechPcm.wavHeader(pcm.size().toLong()) + pcm.toByteArray()
     }
 
     companion object {

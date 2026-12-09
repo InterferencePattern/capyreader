@@ -12,7 +12,7 @@ import org.junit.Test
 class SpeechProviderTest {
     @Test
     fun registerPassages_differsByProvider() {
-        val openai = OpenAISpeechProvider.registerPassages(
+        val gemini = GeminiSpeechProvider.registerPassages(
             passages = listOf(PASSAGE),
             settings = settings(),
         )
@@ -21,16 +21,16 @@ class SpeechProviderTest {
             settings = settings(),
         )
 
-        assertNotEquals(openai, elevenLabs)
+        assertNotEquals(gemini, elevenLabs)
     }
 
     @Test
     fun registerPassages_repeatsUnderTheSameProvider() {
-        val first = OpenAISpeechProvider.registerPassages(
+        val first = GeminiSpeechProvider.registerPassages(
             passages = listOf(PASSAGE),
             settings = settings(),
         )
-        val second = OpenAISpeechProvider.registerPassages(
+        val second = GeminiSpeechProvider.registerPassages(
             passages = listOf(PASSAGE),
             settings = settings(apiKey = "another key"),
         )
@@ -41,11 +41,11 @@ class SpeechProviderTest {
 
     @Test
     fun registerPassages_differsByVoice() {
-        val alloy = OpenAISpeechProvider.registerPassages(
+        val alloy = GeminiSpeechProvider.registerPassages(
             passages = listOf(PASSAGE),
             settings = settings(voice = "alloy"),
         )
-        val echo = OpenAISpeechProvider.registerPassages(
+        val echo = GeminiSpeechProvider.registerPassages(
             passages = listOf(PASSAGE),
             settings = settings(voice = "echo"),
         )
@@ -83,12 +83,24 @@ class SpeechProviderTest {
     }
 
     @Test
-    fun openAIRequest_authenticatesWithBearerToken() {
-        val request = OpenAISpeechProvider.request(PASSAGE, settings(apiKey = "sk-key"))
+    fun geminiRequest_streamsWithTheKeyInItsOwnHeader() {
+        val request = GeminiSpeechProvider.request(PASSAGE, settings(voice = "Kore", apiKey = "g-key"))
+        val body = request.body.decodeToString()
 
-        assertEquals("https://api.openai.com/v1/audio/speech", request.url)
-        assertEquals("Bearer sk-key", request.headers["Authorization"])
-        assertTrue(request.body.decodeToString().contains("\"input\":\"$PASSAGE\""))
+        assertEquals("https://generativelanguage.googleapis.com/v1beta/interactions", request.url)
+        assertEquals("g-key", request.headers["x-goog-api-key"])
+        assertEquals(null, request.headers["Authorization"])
+        assertTrue(request.eventStream)
+        assertTrue(body.contains("\"text\":\"$PASSAGE\""))
+        assertTrue(body.contains("\"stream\":true"))
+        assertTrue(body.contains("\"voice\":\"Kore\""))
+        assertTrue(body.contains("\"mime_type\":\"audio/l16\""))
+    }
+
+    @Test
+    fun otherProviders_answerWithAudioRatherThanEvents() {
+        assertEquals(false, ElevenLabsSpeechProvider.request(PASSAGE, settings()).eventStream)
+        assertEquals(false, OpenAICompatibleSpeechProvider.request(PASSAGE, settings()).eventStream)
     }
 
     @Test
@@ -148,7 +160,7 @@ class SpeechProviderTest {
     fun namedProviders_stillRequireAKey() {
         assertEquals(
             R.string.listen_error_missing_credentials,
-            OpenAISpeechProvider.configurationError(settings(apiKey = ""))
+            GeminiSpeechProvider.configurationError(settings(apiKey = ""))
         )
     }
 
@@ -180,10 +192,11 @@ class SpeechProviderTest {
     }
 
     @Test
-    fun openAIVoices_areListedWithoutAKey() = runTest {
-        val voices = OpenAISpeechProvider.voices(settings(apiKey = ""), OkHttpClient())
+    fun geminiVoices_areListedWithoutAKey() = runTest {
+        val voices = GeminiSpeechProvider.voices(settings(apiKey = ""), OkHttpClient())
 
-        assertTrue(voices.any { it.id == "alloy" && it.name == "Alloy" })
+        assertEquals(30, voices.size)
+        assertTrue(voices.any { it.id == "Kore" && it.name == "Kore" })
     }
 
     @Test
@@ -235,10 +248,15 @@ class SpeechProviderTest {
 
     @Test
     fun from_fallsBackToTheDefault() {
-        assertEquals(OpenAISpeechProvider, SpeechProvider.from("openai"))
+        assertEquals(GeminiSpeechProvider, SpeechProvider.from("gemini"))
         assertEquals(ElevenLabsSpeechProvider, SpeechProvider.from("elevenlabs"))
         assertEquals(OpenAICompatibleSpeechProvider, SpeechProvider.from("openai_compatible"))
         assertEquals(SpeechProvider.default, SpeechProvider.from("a provider since removed"))
+    }
+
+    @Test
+    fun from_movesReadersOfTheRetiredOpenAIProviderToGemini() {
+        assertEquals(GeminiSpeechProvider, SpeechProvider.from("openai"))
     }
 }
 
