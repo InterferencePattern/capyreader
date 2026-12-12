@@ -52,6 +52,9 @@ android {
     productFlavors {
         create("free") {
             dimension = "license"
+            // Own ID so the fork's GitHub APK installs beside upstream's (signed by a different key).
+            // gplay keeps upstream's ID: google-services.json is registered to it.
+            applicationId = "com.interferencepattern.capyreader"
             tasks
                 .named { name ->
                     !name.contains("Gplay") &&

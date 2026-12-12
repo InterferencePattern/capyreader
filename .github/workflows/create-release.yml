@@ -33,7 +33,6 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
       - name: Build APK
         env:
-          ENCODED_GOOGLE_SERVICES: ${{ secrets.ENCODED_GOOGLE_SERVICES }}
           ENCODED_RELEASE_KEYSTORE: ${{ secrets.ENCODED_RELEASE_KEYSTORE }}
           PROP_KEY_ALIAS: ${{ secrets.PROP_KEY_ALIAS }}
           PROP_KEY_PASSWORD: ${{ secrets.PROP_KEY_PASSWORD }}
